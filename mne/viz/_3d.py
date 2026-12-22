@@ -2939,6 +2939,25 @@ def _cut_coords_to_idx(cut_coords, dist_to_verts):
     return loc_idx
 
 
+def _filter_close_ticks(ticks, vmin, vmax, min_frac=0.14):
+    """Drop interior ticks closer than min_frac of the axis span."""
+    span = vmax - vmin
+    if span <= 0 or len(ticks) <= 2:
+        return np.asarray(ticks)
+    min_gap = min_frac * span
+    order = [0, len(ticks) - 1]
+    order += [i for i, t in enumerate(ticks) if t == 0 and i not in order]
+    order += sorted(
+        (i for i in range(1, len(ticks) - 1) if i not in order),
+        key=lambda i: -abs(ticks[i]),
+    )
+    kept = []
+    for idx in order:
+        if all(abs(ticks[idx] - k) >= min_gap for k in kept):
+            kept.append(ticks[idx])
+    return np.sort(kept)
+
+
 def _plot_and_correct(*, params, cut_coords):
     # black_bg = True is needed because of some matplotlib
     # peculiarity. See: https://stackoverflow.com/a/34730204
@@ -2964,8 +2983,11 @@ def _plot_and_correct(*, params, cut_coords):
         # signed MIP (value with max abs) for diverging colormaps
         plot_kwargs["plot_abs"] = not params["diverging"]
     params["axes"].clear()
-    if params.get("fig_anat") is not None and plot_kwargs["colorbar"]:
-        params["fig_anat"]._cbar.ax.clear()
+    if params.get("fig_anat") is not None:
+        for key in "xyz":
+            params["fig_anat"].axes[key].ax.remove()
+        if plot_kwargs["colorbar"] and params["fig_anat"]._cbar is not None:
+            params["fig_anat"]._cbar.ax.remove()
     params["fig_anat"] = nil_func(
         params["img_idx"], cut_coords=cut_coords, **plot_kwargs
     )
@@ -3217,8 +3239,8 @@ def plot_volume_source_estimates(
     )
     del ijk
 
-    # Plot initial figure
-    fig, (axes, ax_time) = plt.subplots(2, layout="constrained")
+    # Plot initial figure (avoid constrained layout, which shifts axes after nilearn)
+    fig, (axes, ax_time) = plt.subplots(2)
     axes.set(xticks=[], yticks=[])
     marker = "o" if len(stc.times) == 1 else None
     ydata = stc.data[loc_idx]
@@ -3235,9 +3257,14 @@ def plot_volume_source_estimates(
     _separate_map(mapdata)
     diverging = "pos_lims" in mapdata["clim"]
     ticks = _get_map_ticks(mapdata)
-    params.update(cbar_ticks=ticks, diverging=diverging)
     colormap, scale_pts = _linearize_map(mapdata)
     del mapdata
+
+    cbar_vmin, cbar_vmax = (
+        (-scale_pts[-1], scale_pts[-1]) if diverging else (scale_pts[0], scale_pts[-1])
+    )
+    cbar_ticks = _filter_close_ticks(ticks, cbar_vmin, cbar_vmax)
+    params.update(cbar_ticks=cbar_ticks, diverging=diverging)
 
     ylim = [min((scale_pts[0], ydata.min())), max((scale_pts[-1], ydata.max()))]
     ylim = np.array(ylim) + np.array([-1, 1]) * 0.05 * np.diff(ylim)[0]
@@ -3248,7 +3275,7 @@ def plot_volume_source_estimates(
     yticks = list(ticks)
     if dup_neg:
         yticks += [0] + list(-np.array(ticks))
-    yticks = np.unique(yticks)
+    yticks = _filter_close_ticks(np.unique(yticks), ylim[0], ylim[1])
     ax_time.set(yticks=yticks)
     ax_time.set(ylim=ylim)
     del yticks

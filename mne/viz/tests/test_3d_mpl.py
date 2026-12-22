@@ -242,3 +242,81 @@ def test_plot_volume_source_estimates_on_vol_labels():
         evoked, inverse_operator, 1.0 / 3**2, method="sLORETA", pick_ori=None
     )
     stc.plot(src, subject, subjects_dir, initial_time=0.03)
+
+
+def test_plot_volume_source_estimates_ticks_and_layout():
+    """Test volume plot keeps slice axes aligned and ticks non-overlapping."""
+    nib = pytest.importorskip("nibabel")
+    pytest.importorskip("nilearn")
+    from mne import SourceSpaces
+    from mne.transforms import Transform, apply_trans
+
+    shape = (20, 20, 20)
+    affine = np.diag([5.0, 5.0, 5.0, 1.0])
+    affine[:3, 3] = -50.0
+    z, y, x = np.mgrid[:20, :20, :20]
+    r2 = (z - 10) ** 2 + (y - 10) ** 2 + (x - 10) ** 2
+    bg_img = nib.Nifti1Image((np.exp(-r2 / 30.0) * 100.0).astype(np.float32), affine)
+    n_vox = int(np.prod(shape))
+    inuse = (r2 < 49).ravel(order="F").astype(int)
+    vertno = np.where(inuse)[0]
+    mri_t = affine.copy()
+    mri_t[:3, :] /= 1000.0
+    rr = apply_trans(
+        mri_t, np.column_stack(np.unravel_index(np.arange(n_vox), shape, order="F"))
+    )
+    src = SourceSpaces(
+        [
+            dict(
+                type="vol",
+                inuse=inuse,
+                vertno=vertno,
+                rr=rr,
+                nn=np.tile([0.0, 0.0, 1.0], (n_vox, 1)),
+                np=n_vox,
+                nuse=len(vertno),
+                shape=shape,
+                src_mri_t=Transform("mri_voxel", "mri", mri_t),
+                vox_mri_t=Transform("mri_voxel", "mri", mri_t),
+                mri_ras_t=Transform(
+                    "mri", "ras", np.diag([1000.0, 1000.0, 1000.0, 1.0])
+                ),
+                mri_width=100.0,
+                mri_height=100.0,
+                mri_depth=100.0,
+                coord_frame=4,
+                id=1,
+                subject_his_id="synthetic",
+            )
+        ]
+    )
+    rng = np.random.default_rng(0)
+    data = rng.standard_normal((len(vertno), 41)) * 0.4
+    data[100, 18:23] = [2.0, 4.5, 6.5, 3.8, 1.5]
+    data[101, 20] = -6.0
+    stc = VolSourceEstimate(
+        data, [vertno], tmin=-0.05, tstep=0.005, subject="synthetic"
+    )
+
+    for clim in ("auto", dict(kind="value", lims=[0.5, 0.65, 6.5])):
+        fig = stc.plot(src, bg_img=bg_img, subject="synthetic", clim=clim, show=False)
+        fig.canvas.draw()
+        _fake_keypress(fig, "left")
+        _fake_click(fig, fig.axes[2], (0.5, 0.5))
+        fig.canvas.draw()
+        assert len(fig.axes) == 6
+        top = fig.axes[0].get_position()
+        for ax in fig.axes[2:]:
+            bb = ax.get_position()
+            assert bb.x0 >= top.x0 - 0.005 and bb.x1 <= top.x1 + 0.005
+            assert bb.y0 >= top.y0 - 0.005 and bb.y1 <= top.y1 + 0.005
+        renderer = fig.canvas.get_renderer()
+        for ax in (fig.axes[1], fig.axes[5]):
+            bbs = [
+                t.get_window_extent(renderer)
+                for t in ax.get_yticklabels()
+                if t.get_text()
+            ]
+            for i in range(len(bbs)):
+                for j in range(i + 1, len(bbs)):
+                    assert not bbs[i].overlaps(bbs[j])
